@@ -36,4 +36,15 @@ example (a b : Nat) : a + b = b + a := by premises
 
 By clicking on the `premises` tactic, a widget appears in the InfoView, showing download progress for the embedding cache. Once the local server is running, it shows the top suggestions (in this case, commutativity lemmas).
 
+To always see suggested premises in your InfoView, use `by'` or `with_premises`:
+
+```lean
+import PremiseSelection
+
+example (a b : Nat) : a + b = b + a := by'
+  induction b with /- focus here for comm lemmas -/
+  | zero => /- focus here for zero lemmas -/ sorry
+  | succ n ih => /- focus here for succ lemmas -/ sorry
+```
+
 All files saved by `PremiseSelection` are in the `.lake` directory.

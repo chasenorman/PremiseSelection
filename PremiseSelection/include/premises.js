@@ -10,10 +10,12 @@ export default function (props) {
     const [progress, setProgress] = React.useState('')
 
     React.useEffect(() => {
-        rs.call('PremiseSelection.getPremises', props.task)
-            .then(setPremises, e => setStatus(String(e.message || e)))
+        if (!props.task && !props.goals.length) return
         let stopped = false
         async function recvLoop() {
+            const task = props.task ?? await rs.call('PremiseSelection.premisesAt', { ...props, goal: props.goals[0] })
+            rs.call('PremiseSelection.getPremises', task)
+                .then(p => stopped || setPremises(p), e => setStatus(String(e.message || e)))
             while (!stopped) {
                 const msg = await rs.call('Canonical2.recv', props.pipe)
                 if ('status' in msg) setStatus(msg.status)
@@ -22,7 +24,9 @@ export default function (props) {
         }
         recvLoop()
         return () => { stopped = true }
-    }, [])
+    }, [props.goals[0]?.mvarId])
+
+    if (!props.task && !props.goals.length) return null
 
     if (premises === null) {
         return h('div', { style: { margin: '20px' } },

@@ -5,6 +5,7 @@ public meta import PremiseSelection.Llama
 public meta import Lake.Build.Trace
 public meta import PremiseSelection.Util
 public meta import Lean.Widget.UserWidget
+public meta import Lean.Elab.Tactic.BuiltinTactic
 
 open Lean Meta System Elab Tactic Server RequestM LibrarySuggestions Canonical2
 
@@ -162,10 +163,28 @@ structure PremisesProps where
 deriving RpcEncodable
 
 private def widgetPremises (log : String → String → IO Unit) (goal : MVarId) (k : Nat) :
-    MetaM (Array WidgetPremise) := do
+    MetaM (MetaTask (Array WidgetPremise)) := MetaM.toTask do
   let mdc := MessageDataContext.mk (← getEnv) (← getMCtx) (← getLCtx) (← getOptions)
   (← select log goal { maxSuggestions := k }).mapM fun s => return {
     score := s.score, decl := ← WithRpcRef.mk (MessageData.withContext mdc (.ofConstName s.name)) }
+
+private def premisesTask (pipe : Canonical2.Pipe) (goal : MVarId) (k? : Option Nat) :
+    MetaM (WithRpcRef PremisesTask) := do
+  let task ← goal.withContext (widgetPremises pipe.log goal (k?.getD 20))
+  WithRpcRef.mk (task.task.map (sync := true) (·.map (·.1)))
+
+structure WithPremisesProps where
+  k? : Option Nat
+  pipe : WithRpcRef Canonical2.Pipe
+deriving RpcEncodable
+
+structure PremisesAtParams extends WithPremisesProps where
+  goal : Widget.InteractiveGoal
+deriving RpcEncodable
+
+@[server_rpc_method]
+def premisesAt (p : PremisesAtParams) : RequestM (RequestTask (WithRpcRef PremisesTask)) :=
+  asTask do p.goal.ctx.val.runMetaM {} (premisesTask p.pipe.val p.goal.mvarId p.k?)
 
 @[server_rpc_method]
 def getPremises (task : WithRpcRef PremisesTask) : RequestM (RequestTask (Array WidgetPremise)) :=
@@ -180,15 +199,28 @@ syntax (name := premisesTac) "premises" (ppSpace num)? : tactic
 
 elab_rules : tactic
   | `(tactic| premises $[$k?]?) => do
-    let k := (k?.map (·.getNat)).getD 20
     let pipe : Canonical2.Pipe ← Std.Channel.Sync.new
     let goal ← getMainGoal
-    let task ← goal.withContext (widgetPremises pipe.log goal k).toTask
     let props : PremisesProps := {
-      task := ← WithRpcRef.mk (task.task.map (sync := true) (·.map (·.1)))
-      pipe := ← WithRpcRef.mk pipe
-    }
+      task := ← premisesTask pipe goal (k?.map (·.getNat))
+      pipe := ← WithRpcRef.mk pipe }
     Widget.savePanelWidgetInfo (hash premisesWidget.javascript) (← getRef)
       (props := RpcEncodable.rpcEncode props)
     goal.admit
     Lean.logInfoAt (← getRef) ""
+
+/-- Show `premises` for the main goal at every step of the nested tactic script. -/
+syntax (name := withPremisesTac) "with_premises" (ppSpace num)? tacticSeq : tactic
+
+elab_rules : tactic
+  | `(tactic| with_premises $[$k?]? $seq) => do
+    let props : WithPremisesProps := {
+      k? := k?.map (·.getNat), pipe := ← WithRpcRef.mk (← Std.Channel.Sync.new) }
+    Widget.savePanelWidgetInfo (hash premisesWidget.javascript) (← getRef)
+      (props := RpcEncodable.rpcEncode props)
+    evalTacticSeq seq
+
+/-- `by' tacs` is short for `by with_premises tacs`. -/
+macro "by'" t:tacticSeq : term => do
+  let tac ← `(tactic| with_premises $t:tacticSeq)
+  `(by $(⟨tac.raw.setInfo (.fromRef (← getRef) (canonical := true))⟩):tactic)
