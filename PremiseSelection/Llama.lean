@@ -14,8 +14,8 @@ def daemonHost : String := "127.0.0.1"
 def premisePort : Nat := 8766
 
 private def llamaCppRepo : String := "FrederickPu/llama.cpp"
-private def llamaCppTag : String := "premise-v14"
-def premiseSelectorRepo : String := "chasenorman/premise-selector-v4.35.0"
+private def llamaCppTag : String := "premise-v15"
+def premiseSelectorRepo : String := "chasenorman/premise-selector-v4.36.0"
 
 private def runCommand (cmd : String) (args : Array String) : IO String := do
   let out ← IO.Process.output { cmd, args }
@@ -183,7 +183,7 @@ private def ensureCache (db : FilePath) : IO Unit := do
 
 def premiseDb : IO FilePath := return (← libDir) / "premise.db"
 
-def premiseModel : IO FilePath := return (← libDir) / "premise-selector-v4.35.0.gguf"
+def premiseModel : IO FilePath := return (← libDir) / "premise-selector-v4.36.0.gguf"
 
 def startPremiseDaemon (prebuilt : Bool) : IO Unit := do
   let db ← premiseDb
