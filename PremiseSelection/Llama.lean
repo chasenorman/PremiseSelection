@@ -15,7 +15,7 @@ def premisePort : Nat := 8766
 
 private def llamaCppRepo : String := "FrederickPu/llama.cpp"
 private def llamaCppTag : String := "premise-v15"
-def premiseSelectorRepo : String := "chasenorman/premise-selector-v4.36.0"
+private def premiseModelName : String := "premise-selector-v4.36.0"
 
 private def runCommand (cmd : String) (args : Array String) : IO String := do
   let out ← IO.Process.output { cmd, args }
@@ -102,11 +102,6 @@ private def ensureLlama : IO FilePath := do
     throw <| IO.userError s!"{fileName} did not contain {exe.fileName.getD ""}"
   return exe
 
-def ensureModelFile (repo : String) (dest : FilePath) : IO Unit := do
-  unless ← dest.pathExists do
-    downloadWithProgress log s!"https://huggingface.co/{repo}/resolve/main/{dest.fileName.getD ""}" dest
-      (what := "model")
-
 def isPortHealthy (port : Nat) : IO Bool := do
   return (← IO.Process.output { cmd := "curl", args := #["-sSf", "--max-time", "1",
     s!"http://{daemonHost}:{port}/health"] }).exitCode = 0
@@ -153,43 +148,53 @@ def killDaemon (port : Nat) : IO Unit := do
 
 def premiseCacheRepo : String := "chasenorman/PremiseSelection"
 def cacheRelease : String := "v" ++ Lean.versionString
-def cacheUrl (file : String) : String :=
-  s!"https://github.com/{premiseCacheRepo}/releases/download/{cacheRelease}/{file}"
-
-/-- Whether the dataset has `file` for this Lean version (`false` offline too). -/
-def cacheAvailable (file : String) : IO Bool := do
-  return (← IO.Process.output { cmd := "curl", args := #["-sIfL", "--max-time", "5", cacheUrl file] }).exitCode = 0
-
-/-- Download the dataset's `file` for this Lean version over `db`, if the dataset
-has it. A running daemon is stopped first so it respawns on the new database. -/
-private def downloadCache (db : FilePath) (file : String) : IO Bool := do
-  unless ← cacheAvailable file do return false
-  killDaemon premisePort
-  if (← db.pathExists) then IO.FS.removeFile db
-  downloadWithProgress log (cacheUrl file) db (what := s!"{file} for Lean {cacheRelease}")
-  return true
-
-/-- With Mathlib installed, keep `db` at this version's Mathlib cache
-(`<db>.version` records which version is installed). Otherwise seed a missing
-`db` with Lean's own cache. -/
-private def ensureCache (db : FilePath) : IO Unit := do
-  if ← try let _ ← findOLean `Mathlib; pure true catch _ => pure false then
-    let marker : FilePath := ⟨db.toString ++ ".version"⟩
-    let installed ← try pure (← IO.FS.readFile marker).trimAscii.toString catch _ => pure ""
-    if installed == cacheRelease && (← db.pathExists) then return
-    if ← downloadCache log db "mathlib.db" then IO.FS.writeFile marker s!"{cacheRelease}\n"
-  if !(← db.pathExists) then
-    let _ ← downloadCache log db "lean.db"
 
 def premiseDb : IO FilePath := return (← libDir) / "premise.db"
+def premiseModel : IO FilePath := return (← libDir) / "premise-selector.gguf"
 
-def premiseModel : IO FilePath := return (← libDir) / "premise-selector-v4.36.0.gguf"
+/-- The versions of the downloads in `libDir`, stored there as `version.json`.
+`lean` and `packages` identify the precomputed cache that `premise.db` came from. -/
+private structure Version where
+  lean : String := ""
+  packages : Array String := #[]
+  model : String := ""
+  server : String := ""
+deriving FromJson, ToJson, BEq
+
+/-- Delete a download and any partial download of it. -/
+private def discard (path : FilePath) : IO Unit := do
+  if ← path.isDir then IO.FS.removeDirAll path
+  for file in [path, path.addExtension "part"] do
+    if ← file.pathExists then IO.FS.removeFile file
+
+private def updateVersion (prebuilt : Bool) : IO Version := do
+  let (db, model, file) := (← premiseDb, ← premiseModel, (← libDir) / "version.json")
+  let installed : Version ← try IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?) catch _ => pure {}
+  let mut wanted : Version := { model := premiseModelName, server := llamaCppTag }
+  if prebuilt then
+    let packages ← try let _ ← findOLean `Mathlib; pure #["mathlib"] catch _ => pure #[]
+    wanted := { wanted with lean := Lean.versionString, packages }
+  else if installed.model == wanted.model && (← db.pathExists) then
+    wanted := { wanted with lean := installed.lean, packages := installed.packages }
+  -- `version.json` is written before anything is downloaded, so that a partial download is always of `wanted`.
+  if installed != wanted then
+    killDaemon premisePort
+    if installed.server != wanted.server then discard ((← libDir) / "llama.cpp")
+    if installed.model != wanted.model then discard model
+    if { installed with server := wanted.server } != wanted then discard db
+    IO.FS.writeFile file (toJson wanted).pretty
+  return wanted
 
 def startPremiseDaemon (prebuilt : Bool) : IO Unit := do
-  let db ← premiseDb
-  let model ← premiseModel
-  if prebuilt then ensureCache log db
-  ensureModelFile log premiseSelectorRepo model
+  let (db, model, wanted) := (← premiseDb, ← premiseModel, ← updateVersion prebuilt)
+  if prebuilt && !(← db.pathExists) then
+    let asset := if wanted.packages.contains "mathlib" then "mathlib.db" else "lean.db"
+    downloadWithProgress log s!"https://github.com/{premiseCacheRepo}/releases/download/{cacheRelease}/{asset}" db
+      (what := s!"{asset} for Lean {cacheRelease}")
+  unless ← model.pathExists do
+    downloadWithProgress log
+      s!"https://huggingface.co/chasenorman/{premiseModelName}/resolve/main/{premiseModelName}.gguf" model
+      (what := "model")
   if ← isPortHealthy premisePort then return
   let args := #["--premise", "-m", model.toString,
     "--host", daemonHost, "--port", toString premisePort, "--pooling", "mean",

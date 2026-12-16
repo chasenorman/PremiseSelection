@@ -122,11 +122,8 @@ def select (log : String → String → IO Unit) (goal : MVarId) (config : Libra
   let stale := (mods.zip (cached.zip tokens)).filterMap fun (mod, cached, token) =>
     if cached == token then none else some (mod, token)
   if (← premiseSelection.downloadCache.getM) && stale.any fun (name, _) => name.getRoot == `Mathlib || name.getRoot == `Init then
-    let marker : FilePath := ⟨(← premiseDb).toString ++ ".version"⟩
-    let installed ← try pure (← IO.FS.readFile marker).trimAscii.toString catch _ => pure "none"
-    throwError s!"The Lean version does not match the cache ({installed}).\n\
-                  Please ensure the Mathlib version matches the PremiseSelection version ({cacheRelease}), \n\
-                  and clear the cache with `lake clean`.\n\
+    throwError s!"The installed Mathlib does not match the cache for Lean {cacheRelease}.\n\
+                  Please ensure the Mathlib version matches the PremiseSelection version ({cacheRelease}).\n\
                   To override and locally embed your Mathlib version, please use the following command:\n\
                   `set_option premiseSelection.downloadCache false`."
   for h : i in [:stale.size] do

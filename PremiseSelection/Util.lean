@@ -31,4 +31,7 @@ end Canonical2
 
 def Lean.Meta.MetaM.toTask {α} (x : MetaM α) (cancel : IO Unit := pure ()) : MetaM (Canonical2.MetaTask α) :=
   fun metaCtx metaState coreCtx coreState => do
-    return ⟨← IO.asTask do MetaM.toIO x coreCtx (← coreState.get) metaCtx (← metaState.get), cancel⟩
+    let tk ← CancelToken.new
+    if let some parent := coreCtx.cancelTk? then parent.onSet tk.set
+    let task ← asTask do toIO x { coreCtx with cancelTk? := tk } (← coreState.get) metaCtx (← metaState.get)
+    return ⟨task, do tk.set; cancel⟩
