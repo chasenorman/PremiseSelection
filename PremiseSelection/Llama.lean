@@ -102,6 +102,11 @@ private def ensureLlama : IO FilePath := do
     throw <| IO.userError s!"{fileName} did not contain {exe.fileName.getD ""}"
   return exe
 
+/-- Download `file` from a Hugging Face repository to `dest`, unless `dest` exists. -/
+def ensureModelFile (repo : String) (dest : FilePath) (file := dest.fileName.getD "") : IO Unit := do
+  unless ← dest.pathExists do
+    downloadWithProgress log s!"https://huggingface.co/{repo}/resolve/main/{file}" dest (what := "model")
+
 def isPortHealthy (port : Nat) : IO Bool := do
   return (← IO.Process.output { cmd := "curl", args := #["-sSf", "--max-time", "1",
     s!"http://{daemonHost}:{port}/health"] }).exitCode = 0
@@ -191,10 +196,7 @@ def startPremiseDaemon (prebuilt : Bool) : IO Unit := do
     let asset := if wanted.packages.contains "mathlib" then "mathlib.db" else "lean.db"
     downloadWithProgress log s!"https://github.com/{premiseCacheRepo}/releases/download/{cacheRelease}/{asset}" db
       (what := s!"{asset} for Lean {cacheRelease}")
-  unless ← model.pathExists do
-    downloadWithProgress log
-      s!"https://huggingface.co/chasenorman/{premiseModelName}/resolve/main/{premiseModelName}.gguf" model
-      (what := "model")
+  ensureModelFile log s!"chasenorman/{premiseModelName}" model s!"{premiseModelName}.gguf"
   if ← isPortHealthy premisePort then return
   let args := #["--premise", "-m", model.toString,
     "--host", daemonHost, "--port", toString premisePort, "--pooling", "mean",
